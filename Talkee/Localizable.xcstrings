@@ -425,6 +425,23 @@
         }
       }
     },
+    "Onboarding.Failed.Description" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check your connection and free storage, then try again."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通信状況と空き容量を確認してから、もう一度お試しください。"
+          }
+        }
+      }
+    },
     "Onboarding.SelectModels.Subtitle" : {
       "extractionState" : "manual",
       "localizations" : {

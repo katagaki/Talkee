@@ -29,6 +29,10 @@ struct OnboardingView: View {
         stage == .progress && !downloads.isBatchInProgress
     }
 
+    private var hasFailures: Bool {
+        isFinished && progressRows.contains { failureMessage(for: $0.key) != nil }
+    }
+
     var body: some View {
         Group {
             switch stage {
@@ -136,15 +140,7 @@ struct OnboardingView: View {
     private var progressStep: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                stepHeader(
-                    icon: isFinished ? "checkmark.circle.fill" : "arrow.down.circle.fill",
-                    title: String(localized: isFinished
-                                  ? "Onboarding.Downloading.AllReady"
-                                  : "Onboarding.Downloading.Title"),
-                    description: String(localized: isFinished
-                                        ? "Onboarding.Done.Description"
-                                        : "Onboarding.Downloading.Subtitle")
-                )
+                progressHeader
 
                 ProgressDonut(progress: overallFraction)
                     .frame(width: 160, height: 160)
@@ -158,9 +154,47 @@ struct OnboardingView: View {
             .padding(.bottom, 100)
         }
         .safeAreaInset(edge: .bottom) {
-            continueButton(disabled: !isFinished, action: complete)
-                .padding(.bottom, isiPad ? 20 : 8)
+            VStack(spacing: 0) {
+                if hasFailures {
+                    continueButton(title: "Download.Retry", action: { Task { await runDownload() } })
+                }
+                if !hasFailures {
+                    continueButton(disabled: !isFinished, action: complete)
+                } else if downloads.isAsrDownloaded {
+                    Button("Onboarding.Continue", action: complete)
+                        .padding(.vertical, 8)
+                }
+            }
+            .padding(.bottom, isiPad ? 20 : 8)
         }
+    }
+
+    @ViewBuilder
+    private var progressHeader: some View {
+        if hasFailures {
+            stepHeader(
+                icon: "exclamationmark.triangle.fill",
+                title: String(localized: "Download.Phase.Failed"),
+                description: String(localized: "Onboarding.Failed.Description")
+            )
+        } else if isFinished {
+            stepHeader(
+                icon: "checkmark.circle.fill",
+                title: String(localized: "Onboarding.Downloading.AllReady"),
+                description: String(localized: "Onboarding.Done.Description")
+            )
+        } else {
+            stepHeader(
+                icon: "arrow.down.circle.fill",
+                title: String(localized: "Onboarding.Downloading.Title"),
+                description: String(localized: "Onboarding.Downloading.Subtitle")
+            )
+        }
+    }
+
+    private func failureMessage(for key: String) -> String? {
+        if case .failed(let message) = downloads.batchPhase[key] { return message }
+        return nil
     }
 
     // MARK: - Per-version status rows
@@ -204,9 +238,16 @@ struct OnboardingView: View {
         return HStack(spacing: 8) {
             statusIcon(for: phase)
                 .frame(width: 24)
-            Text(row.title)
-                .font(.body.weight(.semibold))
-                .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(row.title)
+                    .font(.body.weight(.semibold))
+                if let message = failureMessage(for: row.key) {
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(.red)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 16)
     }
@@ -239,14 +280,6 @@ struct OnboardingView: View {
         }
     }
 
-    private func progressTint(for phase: ModelDownloadCoordinator.BatchVersionPhase) -> Color {
-        switch phase {
-        case .ready:  .green
-        case .failed: .red
-        default:      .accentColor
-        }
-    }
-
     // MARK: - Shared chrome
 
     private func stepHeader(icon: String, title: String, description: String) -> some View {
@@ -267,11 +300,15 @@ struct OnboardingView: View {
         }
     }
 
-    private func continueButton(disabled: Bool, action: @escaping () -> Void) -> some View {
+    private func continueButton(
+        title: LocalizedStringKey = "Onboarding.Continue",
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
         Button {
             action()
         } label: {
-            Text("Onboarding.Continue")
+            Text(title)
                 .fontWeight(.semibold)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity)
@@ -300,8 +337,10 @@ struct OnboardingView: View {
 
     private func runDownload() async {
         stage = .progress
-        let ids = selectedOptions.map(\.id)
-        await downloads.downloadItems(ids, includeDiarizer: enableSpeakerDetection)
+        let ids = selectedOptions.map(\.id).filter { downloads.batchPhase[$0] != .ready }
+        let needsDiarizer = enableSpeakerDetection
+            && downloads.batchPhase[ModelDownloadCoordinator.diarizerKey] != .ready
+        await downloads.downloadItems(ids, includeDiarizer: needsDiarizer)
     }
 
     private func complete() {

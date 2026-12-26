@@ -33,7 +33,7 @@ final class ModelDownloadCoordinator {
     var fraction: Double = 0
     var sharedModels: SharedNemotronMultilingualModels?
     var diarizerModels: SortformerModels?
-    var lastError: Error?
+    var isFailureDismissed: Bool = false
 
     var isBatchInProgress: Bool = false
     var batchProgress: [String: Double] = [:]
@@ -52,7 +52,8 @@ final class ModelDownloadCoordinator {
     var isFullscreenSheetVisible: Bool {
         switch phase {
         case .preparing, .downloading, .compiling: true
-        default: false
+        case .failed: !isFailureDismissed
+        case .idle, .ready: false
         }
     }
 
@@ -78,8 +79,6 @@ final class ModelDownloadCoordinator {
     var isAsrDownloaded: Bool { isDownloaded(Self.asrKey) }
     var isDiarizerDownloaded: Bool { isDownloaded(Self.diarizerKey) }
 
-    /// Loads the diarizer into memory. Skips if already loaded.
-    /// Returns the loaded models, or nil if not previously downloaded.
     func ensureDiarizer() async -> SortformerModels? {
         if let diarizerModels { return diarizerModels }
         guard isDiarizerDownloaded else { return nil }
@@ -88,7 +87,6 @@ final class ModelDownloadCoordinator {
             self.diarizerModels = loaded
             return loaded
         } catch {
-            self.lastError = error
             return nil
         }
     }
@@ -99,14 +97,22 @@ final class ModelDownloadCoordinator {
         if case .downloading = phase { return }
         if case .compiling = phase { return }
 
-        let isCached = isAsrDownloaded
+        await loadModels(showsSheet: !isAsrDownloaded)
+    }
 
+    func retry() async {
+        guard !isBatchInProgress, case .failed = phase else { return }
+        sharedModels = nil
+        await loadModels(showsSheet: true)
+    }
+
+    private func loadModels(showsSheet: Bool) async {
         IdleTimer.acquire()
-        if !isCached {
+        isFailureDismissed = false
+        if showsSheet {
             phase = .preparing
             fraction = 0
         }
-        lastError = nil
 
         do {
             self.sharedModels = try await StreamingNemotronMultilingualAsrManager.downloadAndPreloadShared(
@@ -114,7 +120,7 @@ final class ModelDownloadCoordinator {
                 chunkMs: Self.asrChunkMs,
                 progressHandler: { progress in
                     Task { @MainActor in
-                        self.apply(progress, suppressSheet: isCached)
+                        self.apply(progress, suppressSheet: !showsSheet)
                     }
                 }
             )
@@ -122,17 +128,10 @@ final class ModelDownloadCoordinator {
             self.phase = .ready
             self.markDownloaded(Self.asrKey)
         } catch {
-            self.lastError = error
             self.phase = .failed(message: error.localizedDescription)
         }
 
         IdleTimer.release()
-    }
-
-    func retry() async {
-        phase = .idle
-        sharedModels = nil
-        await ensureModels()
     }
 
     func downloadItems(_ ids: [String], includeDiarizer: Bool = false) async {
@@ -148,7 +147,6 @@ final class ModelDownloadCoordinator {
 
         isBatchInProgress = false
         IdleTimer.release()
-        await ensureModels()
     }
 
     private func markPending(_ key: String) {
@@ -176,6 +174,8 @@ final class ModelDownloadCoordinator {
             batchProgress[key] = 1
             batchPhase[key] = .ready
             markDownloaded(key)
+            fraction = 1
+            phase = .ready
         } catch {
             batchPhase[key] = .failed(message: error.localizedDescription)
         }
