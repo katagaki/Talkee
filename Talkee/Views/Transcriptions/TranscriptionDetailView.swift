@@ -33,9 +33,7 @@ struct TranscriptionDetailView: View {
             }
             .padding()
         }
-        .navigationTitle(transcription.title.isEmpty
-                         ? String(localized: "Transcriptions.Untitled")
-                         : transcription.title)
+        .navigationTitle(transcription.displayTitle)
         .toolbarTitleDisplayMode(.inlineLarge)
         .toolbar { toolbarItems }
         .alert("Detail.Summarize", isPresented: $showSummarize) {
@@ -209,9 +207,7 @@ struct TranscriptionDetailView: View {
         ToolbarItemGroup(placement: .topBarTrailing) {
             ShareLink(
                 item: MarkdownRenderer.render(transcription),
-                preview: SharePreview(transcription.title.isEmpty
-                                      ? String(localized: "Transcriptions.Untitled")
-                                      : transcription.title)
+                preview: SharePreview(transcription.displayTitle)
             ) {
                 Image(systemName: "square.and.arrow.up")
             }
