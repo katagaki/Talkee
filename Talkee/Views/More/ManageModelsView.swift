@@ -16,9 +16,17 @@ struct ManageModelsView: View {
         NavigationStack {
             List {
                 ForEach(ModelOption.userVisible) { option in
-                    modelRow(option)
+                    modelRow(key: option.id, title: option.nameKey, description: option.descriptionKey) {
+                        await downloads.downloadItems([option.id])
+                    }
                 }
-                speakerDetectionRow
+                modelRow(
+                    key: ModelDownloadCoordinator.diarizerKey,
+                    title: "Onboarding.SpeakerDetection.Title",
+                    description: "Onboarding.SpeakerDetection.Description"
+                ) {
+                    await downloads.downloadItems([], includeDiarizer: true)
+                }
             }
             .navigationTitle("Settings.Models")
             .toolbarTitleDisplayMode(.inline)
@@ -36,57 +44,36 @@ struct ManageModelsView: View {
     }
 
     @ViewBuilder
-    private func modelRow(_ option: ModelOption) -> some View {
-        let key = option.id
-        let isDownloaded = downloads.isDownloaded(option.id)
+    private func modelRow(
+        key: String,
+        title: String.LocalizationValue,
+        description: String.LocalizationValue,
+        download: @escaping () async -> Void
+    ) -> some View {
         let phase = downloads.batchPhase[key]
         let isActive = phase == .pending || phase == .downloading || phase == .compiling
 
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(String(localized: option.nameKey))
-                Text(String(localized: option.descriptionKey))
+                Text(String(localized: title))
+                Text(String(localized: description))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-            }
-            Spacer()
-            if isDownloaded {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-            } else if isActive {
-                ProgressView()
-            } else {
-                Button("Settings.Models.Download") {
-                    Task { await downloads.downloadItems([option.id]) }
+                if case .failed(let message) = phase {
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(.red)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(downloads.isBatchInProgress)
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var speakerDetectionRow: some View {
-        let phase = downloads.batchPhase[ModelDownloadCoordinator.diarizerKey]
-        let isActive = phase == .pending || phase == .downloading || phase == .compiling
-
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Onboarding.SpeakerDetection.Title")
-                Text("Onboarding.SpeakerDetection.Description")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             Spacer()
-            if downloads.isDiarizerDownloaded {
+            if downloads.isDownloaded(key) {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
             } else if isActive {
                 ProgressView()
             } else {
                 Button("Settings.Models.Download") {
-                    Task { await downloads.downloadItems([], includeDiarizer: true) }
+                    Task { await download() }
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)

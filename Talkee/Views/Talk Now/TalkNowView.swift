@@ -18,6 +18,7 @@ struct TalkNowView: View {
     @Query(sort: \Transcription.createdAt, order: .reverse) private var transcriptions: [Transcription]
     @State private var service = ASRService()
     @State private var showRecordingContent = false
+    @State private var speakerDetectionFailed = false
     @State private var showManageModels = false
     @State private var showAttributions = false
     @State private var navigateToTranscription: Transcription?
@@ -27,14 +28,19 @@ struct TalkNowView: View {
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
-                if isIdle {
+                if !service.isRecording {
                     idleTranscriptionsContent
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
-                            ForEach(speakerTurns(from: service.liveBlocks), id: \.id) { turn in
-                                speakerBubble(turn)
-                                    .id(turn.anchorID)
+                            if speakerDetectionFailed {
+                                recordingWarning("TalkNow.SpeakerDetection.Failed")
+                            }
+                            if service.isTranscriptionFailing {
+                                recordingWarning("TalkNow.TranscriptionFailed.Retrying")
+                            }
+                            if service.isSaveFailing {
+                                recordingWarning("TalkNow.SaveFailed.Retrying")
                             }
                             if !service.volatileText.isEmpty {
                                 volatileBubble(service.volatileText)
@@ -44,9 +50,6 @@ struct TalkNowView: View {
                         .padding(.horizontal)
                     }
                     .defaultScrollAnchor(.bottom)
-                    .onChange(of: service.liveBlocks.count) { _, _ in
-                        scrollToBottom(proxy)
-                    }
                     .onChange(of: service.volatileText) { _, _ in
                         withAnimation(.easeOut(duration: 0.2)) {
                             proxy.scrollTo("volatile", anchor: .bottom)
@@ -70,6 +73,7 @@ struct TalkNowView: View {
                 if isRecording {
                     Task {
                         try? await Task.sleep(for: .seconds(0.35))
+                        guard service.isRecording else { return }
                         withAnimation(.smooth.speed(2.0)) {
                             showRecordingContent = true
                         }
@@ -117,7 +121,7 @@ struct TalkNowView: View {
                     .environment(downloads)
             }
             .alert(
-                "TalkNow.Error.Title",
+                service.lastErrorTitle,
                 isPresented: Binding(
                     get: { service.lastErrorMessage != nil },
                     set: { if !$0 { service.lastErrorMessage = nil } }
@@ -136,10 +140,6 @@ struct TalkNowView: View {
                 }
             )
         }
-    }
-
-    private var isIdle: Bool {
-        !service.isRecording && service.liveBlocks.isEmpty
     }
 
     private let languages = LanguageOption.all
@@ -206,7 +206,7 @@ struct TalkNowView: View {
                 if service.isRecording {
                     Group {
                         if showRecordingContent {
-                            WaveformView(samples: service.waveformLevels, isActive: true)
+                            WaveformView(samples: service.waveformLevels)
                                 .transition(.opacity)
                         }
                     }
@@ -223,53 +223,10 @@ struct TalkNowView: View {
         .animation(.smooth.speed(2.0), value: service.isRecording)
     }
 
-    private struct SpeakerTurn: Identifiable {
-        let id: UUID = UUID()
-        let speakerIndex: Int?
-        let text: String
-        let anchorID: UUID
-    }
-
-    private func speakerTurns(from blocks: [ASRService.BlockSnapshot]) -> [SpeakerTurn] {
-        var turns: [SpeakerTurn] = []
-        for block in blocks {
-            if let last = turns.last, last.speakerIndex == block.speakerIndex {
-                turns[turns.count - 1] = SpeakerTurn(
-                    speakerIndex: last.speakerIndex,
-                    text: last.text + " " + block.text,
-                    anchorID: block.id
-                )
-            } else {
-                turns.append(SpeakerTurn(
-                    speakerIndex: block.speakerIndex,
-                    text: block.text,
-                    anchorID: block.id
-                ))
-            }
-        }
-        return turns
-    }
-
-    private func speakerBubble(_ turn: SpeakerTurn) -> some View {
-        let isFirstSpeaker = turn.speakerIndex == 0
-        let bubbleAlignment: HorizontalAlignment = isFirstSpeaker ? .trailing : .leading
-        let frameAlignment: Alignment = isFirstSpeaker ? .trailing : .leading
-        let tint = speakerColor(for: turn.speakerIndex)
-
-        return VStack(alignment: bubbleAlignment, spacing: 4) {
-            if turn.speakerIndex != nil {
-                Text(speakerLabel(for: turn.speakerIndex))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(tint)
-            }
-
-            Text(turn.text)
-                .font(.body)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(tint.opacity(0.15), in: RoundedRectangle(cornerRadius: 16))
-        }
-        .frame(maxWidth: .infinity, alignment: frameAlignment)
+    private func recordingWarning(_ message: LocalizedStringKey) -> some View {
+        Label(message, systemImage: "exclamationmark.triangle")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
     }
 
     private func volatileBubble(_ text: String) -> some View {
@@ -280,17 +237,6 @@ struct TalkNowView: View {
             .padding(.vertical, 10)
             .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 16))
             .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func speakerLabel(for index: Int?) -> String {
-        guard let index else { return String(localized: "Speaker.Unknown") }
-        return String(format: String(localized: "Speaker.Numbered"), index + 1)
-    }
-
-    private func speakerColor(for index: Int?) -> Color {
-        guard let index else { return .secondary }
-        let palette: [Color] = [.blue, .pink, .green, .orange, .purple, .teal, .indigo, .red]
-        return palette[index % palette.count]
     }
 
     private func micStopButton(in namespace: Namespace.ID) -> some View {
@@ -308,7 +254,7 @@ struct TalkNowView: View {
                         .tint(.white)
                         .transition(.opacity)
                 } else {
-                    Image(systemName: showRecordingContent ? "stop.fill" : "mic.fill")
+                    Image(systemName: micButtonSymbol)
                         .font(.system(size: 28, weight: .regular))
                         .foregroundStyle(Color.white)
                         .contentTransition(.symbolEffect(.replace))
@@ -317,9 +263,7 @@ struct TalkNowView: View {
             }
             .frame(width: 84, height: 84)
             .animation(.smooth.speed(2.0), value: isLoading)
-            .accessibilityLabel(
-                isLoading ? "TalkNow.Loading" : (service.isRecording ? "TalkNow.Stop" : "TalkNow.Start")
-            )
+            .accessibilityLabel(micButtonLabel)
         }
         .buttonStyle(.plain)
         .glassEffect(buttonGlass, in: Circle())
@@ -328,8 +272,19 @@ struct TalkNowView: View {
         .disabled(isLoading)
     }
 
+    private var micButtonSymbol: String {
+        if showRecordingContent { return "stop.fill" }
+        return downloadHasFailed ? "arrow.clockwise" : "mic.fill"
+    }
+
+    private var micButtonLabel: LocalizedStringKey {
+        if isLoading { return "TalkNow.Loading" }
+        if service.isRecording { return "TalkNow.Stop" }
+        return downloadHasFailed ? "Download.Retry" : "TalkNow.Start"
+    }
+
     private var isLoading: Bool {
-        !downloadIsReady || service.state == .starting || service.state == .stopping
+        !(downloadIsReady || downloadHasFailed) || service.state == .starting || service.state == .stopping
     }
 
     private var downloadIsReady: Bool {
@@ -337,15 +292,21 @@ struct TalkNowView: View {
         return false
     }
 
+    private var downloadHasFailed: Bool {
+        if case .failed = downloads.phase { return !downloads.isBatchInProgress }
+        return false
+    }
+
     private func togglePressed() async {
         if service.isRecording {
-            let savedID = await service.stop()
-            if let id = savedID,
-               let transcription = modelContext.model(for: id) as? Transcription {
+            if let transcription = await service.stop() {
                 navigateToTranscription = transcription
             }
+        } else if downloadHasFailed {
+            await downloads.retry()
         } else if let shared = downloads.sharedModels {
             let diarizer = await downloads.ensureDiarizer()
+            speakerDetectionFailed = diarizer == nil && downloads.isDiarizerDownloaded
             let langCode = selectedLanguageCode.isEmpty ? nil : selectedLanguageCode
             await service.start(
                 in: modelContext,
@@ -356,18 +317,9 @@ struct TalkNowView: View {
         }
     }
 
-    private func scrollToBottom(_ proxy: ScrollViewProxy) {
-        guard let last = service.liveBlocks.last else { return }
-        withAnimation(.easeOut(duration: 0.2)) {
-            proxy.scrollTo(last.id, anchor: .bottom)
-        }
-    }
-
     private func transcriptionRow(for transcription: Transcription) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(transcription.title.isEmpty
-                 ? String(localized: "Transcriptions.Untitled")
-                 : transcription.title)
+            Text(transcription.displayTitle)
                 .font(.headline)
             HStack(spacing: 8) {
                 Text(transcription.createdAt, style: .relative)

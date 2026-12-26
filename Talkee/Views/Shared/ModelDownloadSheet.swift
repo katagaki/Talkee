@@ -49,6 +49,10 @@ struct ModelDownloadSheet: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .padding(.horizontal, 32)
+
+                Button(role: .close) {
+                    coordinator.isFailureDismissed = true
+                }
             }
 
             Spacer()

@@ -10,7 +10,6 @@ import SwiftUI
 struct WaveformView: View {
 
     let samples: [ASRService.LevelSample]
-    var isActive: Bool = true
     var barWidth: CGFloat = 3
     var barSpacing: CGFloat = 1
 
@@ -21,7 +20,6 @@ struct WaveformView: View {
             }
         }
         .frame(height: 84)
-        .opacity(isActive ? 1.0 : 0.35)
         .accessibilityHidden(true)
     }
 

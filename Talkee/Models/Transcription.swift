@@ -21,6 +21,10 @@ final class Transcription {
     @Relationship(deleteRule: .cascade, inverse: \TranscriptionSummary.parent)
     var summaries: [TranscriptionSummary] = []
 
+    var displayTitle: String {
+        title.isEmpty ? String(localized: "Transcriptions.Untitled") : title
+    }
+
     init(title: String, createdAt: Date = .now, languageCode: String? = nil) {
         self.id = UUID()
         self.title = title

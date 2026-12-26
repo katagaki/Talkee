@@ -10,6 +10,7 @@ import AVFoundation
 import FluidAudio
 import Foundation
 import SwiftData
+import UIKit
 
 @MainActor
 @Observable
@@ -21,19 +22,18 @@ final class ASRService {
         case starting
         case recording
         case stopping
-        case failed(message: String)
     }
 
     var state: State = .idle
-    var liveBlocks: [BlockSnapshot] = []
     var volatileText: String = ""
-    var currentTitle: String = ""
     var waveformLevels: [LevelSample] = []
+    private(set) var isTranscriptionFailing: Bool = false
+    private(set) var isSaveFailing: Bool = false
+    private(set) var lastErrorTitle: String = ""
     var lastErrorMessage: String?
     var lastErrorNeedsSettings: Bool = false
 
     private(set) var diarizerSegments: [DiarizerSegment] = []
-    var hasDiarizer: Bool { diarizer != nil }
 
     private static let maxWaveformLevels = 120
     private static let chunksPerBuffer = 4
@@ -47,10 +47,12 @@ final class ASRService {
     private var audioContinuation: AsyncStream<SendableBufferRef>.Continuation?
     private var audioFeedTask: Task<Void, Never>?
     private var snapshotTask: Task<Void, Never>?
-    private var currentTranscriptionID: PersistentIdentifier?
+    private var currentTranscription: Transcription?
     private var modelContext: ModelContext?
     private var sessionStart: Date = .now
     private var idleTimerHeld: Bool = false
+    private var captureObservers: [NSObjectProtocol] = []
+    private var backgroundTask = UIBackgroundTaskIdentifier.invalid
 
     private var diarizer: SortformerDiarizer?
     private var diarizerContinuation: AsyncStream<AudioChunk>.Continuation?
@@ -59,15 +61,6 @@ final class ASRService {
     struct AudioChunk: @unchecked Sendable {
         let samples: [Float]
         let sampleRate: Double
-    }
-
-    struct BlockSnapshot: Identifiable, Equatable {
-        let id: UUID
-        let index: Int
-        let text: String
-        let confidence: Float
-        let timestamp: Date
-        let speakerIndex: Int?
     }
 
     struct LevelSample: Identifiable, Equatable, Sendable {
@@ -81,7 +74,7 @@ final class ASRService {
         return false
     }
 
-    // swiftlint:disable:next function_body_length cyclomatic_complexity
+    // swiftlint:disable:next function_body_length
     func start(
         in context: ModelContext,
         sharedModels: SharedNemotronMultilingualModels,
@@ -94,28 +87,22 @@ final class ASRService {
 
         // Microphone access must be granted explicitly on device — without it,
         // AVAudioEngine starts but the input node produces no samples.
-        switch AVAudioApplication.shared.recordPermission {
-        case .granted:
-            break
-        case .denied:
-            lastErrorMessage = String(localized: "TalkNow.Error.MicrophoneDenied")
-            lastErrorNeedsSettings = true
-            return
-        case .undetermined:
-            let granted = await AVAudioApplication.requestRecordPermission()
-            if !granted {
-                lastErrorMessage = String(localized: "TalkNow.Error.MicrophoneDenied")
-                lastErrorNeedsSettings = true
-                return
-            }
-        @unknown default:
-            lastErrorMessage = String(localized: "TalkNow.Error.MicrophoneDenied")
-            lastErrorNeedsSettings = true
+        var permission = AVAudioApplication.shared.recordPermission
+        if permission == .undetermined {
+            permission = await AVAudioApplication.requestRecordPermission() ? .granted : .denied
+        }
+        guard permission == .granted else {
+            reportError(
+                title: String(localized: "TalkNow.Error.Title"),
+                message: String(localized: "TalkNow.Error.MicrophoneDenied"),
+                needsSettings: true
+            )
             return
         }
 
         state = .starting
-        liveBlocks.removeAll()
+        isTranscriptionFailing = false
+        isSaveFailing = false
         volatileText = ""
         sessionStart = .now
         modelContext = context
@@ -128,16 +115,14 @@ final class ASRService {
         }
 
         let title = Self.defaultTitle(for: sessionStart)
-        let effectiveLanguageCode = languageCode ?? Locale.current.language.languageCode?.identifier
         let transcription = Transcription(
             title: title,
             createdAt: sessionStart,
-            languageCode: effectiveLanguageCode
+            languageCode: languageCode
         )
         context.insert(transcription)
-        do { try context.save() } catch { /* keep going */ }
-        currentTranscriptionID = transcription.persistentModelID
-        currentTitle = title
+        currentTranscription = transcription
+        saveTranscript()
 
         do {
             let manager = StreamingNemotronMultilingualAsrManager()
@@ -160,45 +145,27 @@ final class ASRService {
             idleTimerHeld = true
             state = .recording
             startSnapshotLoop()
+            observeCaptureInterruptions()
         } catch {
-            lastErrorMessage = error.localizedDescription
+            reportError(
+                title: String(localized: "TalkNow.Error.Title"),
+                message: error.localizedDescription
+            )
             await teardown()
-            if let context = modelContext,
-               let id = currentTranscriptionID,
-               let transcription = context.model(for: id) as? Transcription {
-                context.delete(transcription)
-                try? context.save()
-            }
-            currentTranscriptionID = nil
-            liveBlocks.removeAll()
+            context.delete(transcription)
+            try? context.save()
+            currentTranscription = nil
             volatileText = ""
             state = .idle
         }
     }
 
-    // swiftlint:disable function_body_length cyclomatic_complexity
     @discardableResult
-    func stop() async -> PersistentIdentifier? {
+    func stop() async -> Transcription? {
         guard case .recording = state else { return nil }
         state = .stopping
 
-        snapshotTask?.cancel()
-        await snapshotTask?.value
-        snapshotTask = nil
-
-        audioEngine.inputNode.removeTap(onBus: 0)
-        audioEngine.stop()
-        try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
-
-        audioContinuation?.finish()
-        audioContinuation = nil
-        await audioFeedTask?.value
-        audioFeedTask = nil
-
-        diarizerContinuation?.finish()
-        diarizerContinuation = nil
-        await diarizerTask?.value
-        diarizerTask = nil
+        await stopCapture()
 
         if let diarizer {
             do {
@@ -211,43 +178,63 @@ final class ASRService {
         diarizer = nil
 
         if let manager {
-            if let result = try? await manager.finishWithTokenTimings() {
-                persistBlocks(text: result.text, timings: result.timings)
+            do {
+                let result = try await manager.finishWithTokenTimings()
+                await persistBlocks(text: result.text, timings: result.timings, language: manager.detectedLanguage())
+            } catch {
+                isTranscriptionFailing = true
+                await persistPartialTranscript(from: manager)
             }
             await manager.cleanup()
         }
         manager = nil
 
-        let savedID: PersistentIdentifier?
-        if let context = modelContext, let id = currentTranscriptionID,
-           let transcription = context.model(for: id) as? Transcription {
-            if transcription.blocks.isEmpty {
-                context.delete(transcription)
-                try? context.save()
-                savedID = nil
-            } else {
-                try? context.save()
-                savedID = id
-            }
-        } else {
-            savedID = nil
+        var finished = currentTranscription
+        if let transcription = finished, transcription.blocks.isEmpty {
+            modelContext?.delete(transcription)
+            saveTranscript()
+            finished = nil
         }
+        reportFailures(hasTranscript: finished != nil)
 
         if idleTimerHeld {
             IdleTimer.release()
             idleTimerHeld = false
         }
 
-        liveBlocks.removeAll()
         volatileText = ""
-        currentTranscriptionID = nil
+        currentTranscription = nil
         state = .idle
 
-        return savedID
+        return finished
     }
-    // swiftlint:enable function_body_length cyclomatic_complexity
 
-    private func teardown() async {
+    private func reportFailures(hasTranscript: Bool) {
+        if hasTranscript, isSaveFailing {
+            reportError(
+                title: String(localized: "TalkNow.SaveFailed.Title"),
+                message: String(localized: "TalkNow.SaveFailed.Message")
+            )
+        } else if isTranscriptionFailing {
+            reportError(
+                title: String(localized: "TalkNow.TranscriptionFailed.Title"),
+                message: hasTranscript
+                    ? String(localized: "TalkNow.TranscriptionFailed.Partial")
+                    : String(localized: "TalkNow.TranscriptionFailed.Empty")
+            )
+        }
+    }
+
+    private func reportError(title: String, message: String, needsSettings: Bool = false) {
+        lastErrorTitle = title
+        lastErrorNeedsSettings = needsSettings
+        lastErrorMessage = message
+    }
+
+    private func stopCapture() async {
+        captureObservers.forEach(NotificationCenter.default.removeObserver)
+        captureObservers.removeAll()
+
         snapshotTask?.cancel()
         await snapshotTask?.value
         snapshotTask = nil
@@ -264,6 +251,10 @@ final class ASRService {
         diarizerContinuation = nil
         await diarizerTask?.value
         diarizerTask = nil
+    }
+
+    private func teardown() async {
+        await stopCapture()
         diarizer?.cleanup()
         diarizer = nil
 
@@ -278,6 +269,67 @@ final class ASRService {
         }
     }
 
+    // The engine never restarts by itself after the system stops it, so without
+    // this the UI keeps showing a recording that captures nothing.
+    private func observeCaptureInterruptions() {
+        let center = NotificationCenter.default
+        captureObservers = [
+            center.addObserver(
+                forName: AVAudioSession.interruptionNotification, object: nil, queue: nil
+            ) { [weak self] notification in
+                let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                guard rawType == AVAudioSession.InterruptionType.began.rawValue else { return }
+                Task { @MainActor in self?.endInterruptedRecording() }
+            },
+            center.addObserver(
+                forName: .AVAudioEngineConfigurationChange, object: audioEngine, queue: nil
+            ) { [weak self] _ in
+                Task { @MainActor in self?.restartEngineIfStopped() }
+            },
+            center.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.endInterruptedRecording() }
+            }
+        ]
+        if UIApplication.shared.applicationState == .background {
+            endInterruptedRecording()
+        }
+    }
+
+    private func restartEngineIfStopped() {
+        guard isRecording, !audioEngine.isRunning else { return }
+        audioEngine.inputNode.removeTap(onBus: 0)
+        do {
+            try installTapAndStartEngine()
+        } catch {
+            endInterruptedRecording()
+        }
+    }
+
+    private func endInterruptedRecording() {
+        guard isRecording else { return }
+        backgroundTask = UIApplication.shared.beginBackgroundTask { [weak self] in
+            self?.endBackgroundTask()
+        }
+        Task {
+            let transcription = await stop()
+            let outcome = lastErrorMessage ?? (transcription == nil
+                ? String(localized: "TalkNow.Interrupted.Empty")
+                : String(localized: "TalkNow.Interrupted.Saved"))
+            reportError(
+                title: String(localized: "TalkNow.Interrupted.Title"),
+                message: String(localized: "TalkNow.Interrupted.Reason") + "\n" + outcome
+            )
+            endBackgroundTask()
+        }
+    }
+
+    private func endBackgroundTask() {
+        UIApplication.shared.endBackgroundTask(backgroundTask)
+        backgroundTask = .invalid
+    }
+
     private func configureAudioSession() throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker])
@@ -289,9 +341,15 @@ final class ASRService {
             bufferingPolicy: .unbounded
         )
         audioContinuation = continuation
-        audioFeedTask = Task {
+        audioFeedTask = Task { [weak self] in
             for await item in stream {
-                _ = try? await manager.process(audioBuffer: item.buffer)
+                var failed = false
+                do {
+                    _ = try await manager.process(audioBuffer: item.buffer)
+                } catch {
+                    failed = true
+                }
+                if let self, isTranscriptionFailing != failed { isTranscriptionFailing = failed }
             }
         }
     }
@@ -369,9 +427,14 @@ final class ASRService {
 
     private func snapshotDraft() async {
         guard case .recording = state, let manager else { return }
+        await persistPartialTranscript(from: manager)
+    }
+
+    private func persistPartialTranscript(from manager: StreamingNemotronMultilingualAsrManager) async {
         let text = await manager.getPartialTranscript()
         let timings = await manager.getTokenTimings()
-        persistBlocks(text: text, timings: timings)
+        let language = await manager.detectedLanguage()
+        persistBlocks(text: text, timings: timings, language: language)
     }
 
     private func appendWaveformLevels(_ values: [Float]) {
@@ -455,24 +518,26 @@ final class ASRService {
     private struct BlockSpec {
         let text: String
         let speaker: Int?
+        let startTime: Double
     }
 
     private func blockSpecs(text: String, timings: [TokenTiming]) -> [BlockSpec] {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard hasDiarizer, !diarizerSegments.isEmpty, !timings.isEmpty else {
-            return clean.isEmpty ? [] : [BlockSpec(text: clean, speaker: nil)]
+        guard !diarizerSegments.isEmpty, !timings.isEmpty else {
+            return clean.isEmpty ? [] : [BlockSpec(text: clean, speaker: nil, startTime: 0)]
         }
 
         var specs: [BlockSpec] = []
         var currentSpeaker: Int?
         var currentTokens: [String] = []
+        var currentStart: Double = 0
         var haveGroup = false
 
         func flush() {
             guard haveGroup else { return }
             let grouped = detokenize(currentTokens)
             if !grouped.isEmpty {
-                specs.append(BlockSpec(text: grouped, speaker: currentSpeaker))
+                specs.append(BlockSpec(text: grouped, speaker: currentSpeaker, startTime: currentStart))
             }
             currentTokens.removeAll()
             haveGroup = false
@@ -481,6 +546,7 @@ final class ASRService {
         for timing in timings {
             let speaker = dominantSpeaker(inRange: timing.startTime, to: timing.endTime)
             if haveGroup, speaker != currentSpeaker { flush() }
+            if !haveGroup { currentStart = timing.startTime }
             currentSpeaker = speaker
             currentTokens.append(timing.token)
             haveGroup = true
@@ -488,7 +554,7 @@ final class ASRService {
         flush()
 
         if specs.isEmpty, !clean.isEmpty {
-            specs.append(BlockSpec(text: clean, speaker: nil))
+            specs.append(BlockSpec(text: clean, speaker: nil, startTime: 0))
         }
         return specs
     }
@@ -496,10 +562,13 @@ final class ASRService {
     /// Rebuilds the persisted transcript from the latest streaming snapshot.
     /// Called on an interval while recording and once more on stop, so an
     /// interrupted session keeps its most recent transcript.
-    private func persistBlocks(text: String, timings: [TokenTiming]) {
-        guard let context = modelContext,
-              let id = currentTranscriptionID,
-              let transcription = context.model(for: id) as? Transcription else { return }
+    private func persistBlocks(text: String, timings: [TokenTiming], language: String?) {
+        guard let transcription = currentTranscription,
+              let context = transcription.modelContext else { return }
+
+        if transcription.languageCode == nil, let language {
+            transcription.languageCode = Locale.Language(identifier: language).languageCode?.identifier
+        }
 
         let specs = blockSpecs(text: text, timings: timings)
         for block in transcription.blocks {
@@ -511,14 +580,23 @@ final class ASRService {
                 index: index,
                 text: spec.text,
                 confidence: 1,
-                timestamp: sessionStart,
+                timestamp: sessionStart.addingTimeInterval(spec.startTime),
                 speakerIndex: spec.speaker,
                 parent: transcription
             )
             context.insert(block)
             transcription.blocks.append(block)
         }
-        try? context.save()
+        saveTranscript()
+    }
+
+    private func saveTranscript() {
+        do {
+            try modelContext?.save()
+            isSaveFailing = false
+        } catch {
+            isSaveFailing = true
+        }
     }
 
     private func detokenize(_ tokens: [String]) -> String {
@@ -528,7 +606,7 @@ final class ASRService {
     }
 
     private func dominantSpeaker(inRange startSec: Double, to endSec: Double) -> Int? {
-        guard hasDiarizer, !diarizerSegments.isEmpty, endSec > startSec else { return nil }
+        guard !diarizerSegments.isEmpty, endSec > startSec else { return nil }
         var overlapBySpeaker: [Int: Double] = [:]
         for segment in diarizerSegments {
             let overlapStart = max(startSec, Double(segment.startTime))

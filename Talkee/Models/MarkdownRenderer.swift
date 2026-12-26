@@ -12,10 +12,7 @@ enum MarkdownRenderer {
     static func render(_ transcription: Transcription) -> String {
         var lines: [String] = []
 
-        let title = transcription.title.isEmpty
-            ? String(localized: "Transcriptions.Untitled")
-            : transcription.title
-        lines.append("# \(title)")
+        lines.append("# \(transcription.displayTitle)")
 
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime]
