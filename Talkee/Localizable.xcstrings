@@ -816,6 +816,57 @@
         }
       }
     },
+    "TalkNow.Interrupted.Empty" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nothing had been transcribed yet."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文字起こしされた内容はまだありませんでした。"
+          }
+        }
+      }
+    },
+    "TalkNow.Interrupted.Saved" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Everything transcribed up to that point was saved."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "それまでの文字起こしは保存されています。"
+          }
+        }
+      }
+    },
+    "TalkNow.Interrupted.Title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recording Stopped"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "録音が停止しました"
+          }
+        }
+      }
+    },
     "TalkNow.Loading" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -829,6 +880,23 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "読み込み中"
+          }
+        }
+      }
+    },
+    "TalkNow.SpeakerDetection.Failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The speaker model couldn’t be loaded. This recording won’t be labelled by speaker."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "話者識別のモデルを読み込めませんでした。この録音は話者の識別なしで続行します。"
           }
         }
       }
@@ -949,6 +1017,142 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "多言語"
+          }
+        }
+      }
+    },
+    "TalkNow.Interrupted.Reason" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Talkee can’t record in the background or while the microphone is unavailable."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バックグラウンドや、マイクが使えない間は録音できません。"
+          }
+        }
+      }
+    },
+    "TalkNow.SaveFailed.Message" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This transcript may be lost when Talkee closes. Share it now to keep a copy."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Talkeeを終了すると、この文字起こしは失われる可能性があります。今のうちに共有して控えを残してください。"
+          }
+        }
+      }
+    },
+    "TalkNow.SaveFailed.Retrying" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The transcript can’t be saved right now. Talkee will keep trying."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文字起こしを保存できていません。引き続き保存を試みます。"
+          }
+        }
+      }
+    },
+    "TalkNow.SaveFailed.Title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transcript Not Saved"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文字起こしを保存できませんでした"
+          }
+        }
+      }
+    },
+    "TalkNow.TranscriptionFailed.Empty" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The speech couldn’t be transcribed, so nothing was saved."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音声を文字起こしできなかったため、何も保存されませんでした。"
+          }
+        }
+      }
+    },
+    "TalkNow.TranscriptionFailed.Partial" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some speech couldn’t be transcribed. Everything else was saved."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一部の音声を文字起こしできませんでした。それ以外の内容は保存されています。"
+          }
+        }
+      }
+    },
+    "TalkNow.TranscriptionFailed.Retrying" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Speech can’t be transcribed right now. Talkee will keep trying."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "音声を文字起こしできていません。引き続き試みます。"
+          }
+        }
+      }
+    },
+    "TalkNow.TranscriptionFailed.Title" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Transcription Problem"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文字起こしの問題"
           }
         }
       }
